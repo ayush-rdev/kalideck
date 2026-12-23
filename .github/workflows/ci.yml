@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build & self-test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build embedded web UI
+        working-directory: kali-deck
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
+      - name: Configure & compile C++20 binary (POSIX)
+        if: runner.os != 'Windows'
+        run: |
+          cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DKALIDECK_EMBED_ASSETS=ON
+          cmake --build build --parallel
+
+      - name: Configure & compile C++20 binary (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          cmake -B build -S . -DKALIDECK_EMBED_ASSETS=ON
+          cmake --build build --config Release --parallel
+
+      - name: Run self-test (POSIX)
+        if: runner.os != 'Windows'
+        run: ./build/kalideck self-test
+
+      - name: Run self-test (Windows)
+        if: runner.os == 'Windows'
+        run: .\build\Release\kalideck.exe self-test

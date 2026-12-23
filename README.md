@@ -1,5 +1,13 @@
 # Kali Deck (`KD-20`)
 
+<p>
+  <a href="https://github.com/ayush-rdev/kalideck/actions/workflows/ci.yml"><img src="https://github.com/ayush-rdev/kalideck/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/ayush-rdev/kalideck/releases"><img src="https://img.shields.io/github/v/release/ayush-rdev/kalideck?display_name=tag&amp;color=2e6d36" alt="Release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-434039" alt="MIT License" /></a>
+  <img src="https://img.shields.io/badge/C%2B%2B-20-191815" alt="C++20" />
+  <img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Termux%20%7C%20macOS%20%7C%20Windows-434039" alt="Platforms" />
+</p>
+
 **Turn any Linux, Termux, macOS, or Windows server into a fast, self-contained browser GUI for authorized security labs.**
 
 Built in **C++20** with zero mandatory external libraries and zero Node.js runtime — the entire React 19 + xterm.js interface (including **Space Grotesk** and **iA Writer Mono S** fonts) is gzip-embedded into a single `~1.5 MB` binary (`20` assets).
@@ -177,6 +185,11 @@ kali-lab/            Optional Docker Compose Kali Linux toolbox + 180-tool catal
 llms/                Agent docs, API/tools schemas, local GGUF models dir, prompt templates
 docs/                README screenshots and walkthrough media (docs/media/demo.{mp4,gif})
 ```
+
+## Contributing & Security
+
+- Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and [llms/AGENTS.md](llms/AGENTS.md).
+- Report security issues privately — see [SECURITY.md](SECURITY.md).
 
 ## License
 
