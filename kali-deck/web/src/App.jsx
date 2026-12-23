@@ -1,13 +1,10 @@
-// App root: session gate + route switch + global providers.
-//
-// Pages are lazy-loaded so the first paint only ships the shell: xterm and the
-// Docker/Terminals code arrive when you actually open those pages.
-import { lazy, Suspense, useEffect, useState } from 'react'
+// App root: ErrorBoundary + session gate + route switch + global providers.
+import { Component, lazy, Suspense, useEffect, useState } from 'react'
 import { api } from './lib/api.js'
 import { useHashRoute, go } from './lib/hooks.js'
 import Login from './pages/Login.jsx'
 import Layout from './components/Layout.jsx'
-import { ToastProvider } from './components/ui.jsx'
+import { ToastProvider, Spinner } from './components/ui.jsx'
 import { TerminalProvider } from './components/TerminalProvider.jsx'
 import Icon from './components/Icon.jsx'
 
@@ -18,6 +15,7 @@ const Docker = lazy(() => import('./pages/Docker.jsx'))
 const Privacy = lazy(() => import('./pages/Privacy.jsx'))
 const Runbooks = lazy(() => import('./pages/Runbooks.jsx'))
 const Library = lazy(() => import('./pages/Library.jsx'))
+const LLMs = lazy(() => import('./pages/LLMs.jsx'))
 
 const PAGES = {
   '/dashboard': Dashboard,
@@ -27,16 +25,57 @@ const PAGES = {
   '/privacy': Privacy,
   '/runbooks': Runbooks,
   '/library': Library,
+  '/llms': LLMs,
+}
+
+class ErrorBoundary extends Component {
+  constructor(props) {
+    super(props)
+    this.state = { error: null }
+  }
+  static getDerivedStateFromError(error) {
+    return { error }
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="h-full grid place-items-center p-6 bg-ink text-txt">
+          <div className="card p-6 max-w-md w-full space-y-4">
+            <div className="label text-stamp">Fault · View Recovery</div>
+            <h1 className="text-[20px] font-semibold">Module interrupted</h1>
+            <p className="text-[14px] text-sec leading-relaxed">
+              {String(this.state.error?.message || this.state.error)}
+            </p>
+            <div className="flex gap-2">
+              <button
+                className="btn btn-primary"
+                onClick={() => {
+                  this.setState({ error: null })
+                  go('/dashboard')
+                }}
+              >
+                Return to Overview
+              </button>
+              <button className="btn" onClick={() => location.reload()}>
+                Reload apparatus
+              </button>
+            </div>
+          </div>
+        </div>
+      )
+    }
+    return this.props.children
+  }
 }
 
 function Splash() {
   return (
-    <div className="h-full grid place-items-center">
+    <div className="h-full grid place-items-center bg-ink">
       <div className="flex flex-col items-center gap-3 text-dim">
-        <span className="grid place-items-center h-11 w-11 rounded-xl border border-accent/50 bg-accent/10 text-accent font-mono font-bold text-xl animate-pulse">
-          ◤
+        <span className="grid place-items-center h-10 w-10 rounded-[2px] border border-line2 bg-panel text-txt">
+          <Icon name="brand" size={18} />
         </span>
-        <span className="label">loading deck…</span>
+        <span className="label">Initializing KD-20</span>
       </div>
     </div>
   )
@@ -44,52 +83,72 @@ function Splash() {
 
 export default function App() {
   const [session, setSession] = useState('loading') // loading | ok | none
+  const [meta, setMeta] = useState(null)
   const route = useHashRoute()
+  const baseRoute = route.split('?')[0]
 
   const check = async () => {
     try {
-      await api('/api/me')
+      const me = await api('/api/me')
+      setMeta(me)
       setSession('ok')
     } catch {
+      setMeta(null)
       setSession('none')
     }
   }
 
   useEffect(() => {
     check()
-    const onUnauth = () => setSession('none')
+    const onUnauth = () => {
+      setMeta(null)
+      setSession('none')
+    }
     window.addEventListener('deck:unauthorized', onUnauth)
     return () => window.removeEventListener('deck:unauthorized', onUnauth)
   }, [])
 
   if (session === 'loading') return <Splash />
-  if (session === 'none')
+  if (session === 'none') {
     return (
-      <Login
-        onOk={() => {
-          setSession('ok')
-          if (route === '/') go('/dashboard')
-        }}
-      />
+      <ErrorBoundary>
+        <Login
+          onOk={() => {
+            check()
+            if (baseRoute === '/') go('/dashboard')
+          }}
+        />
+      </ErrorBoundary>
     )
+  }
 
-  const Page = PAGES[route] || Dashboard
+  const Page = PAGES[baseRoute] || Dashboard
 
   return (
-    <ToastProvider>
-      <TerminalProvider>
-        <Layout onLogout={() => setSession('none')}>
-          <Suspense
-            fallback={
-              <div className="h-full grid place-items-center text-dim">
-                <Icon name="refresh" size={18} className="animate-pulse" />
-              </div>
-            }
+    <ErrorBoundary>
+      <ToastProvider>
+        <TerminalProvider>
+          <Layout
+            meta={meta}
+            onLogout={() => {
+              setMeta(null)
+              setSession('none')
+            }}
           >
-            <Page />
-          </Suspense>
-        </Layout>
-      </TerminalProvider>
-    </ToastProvider>
+            <ErrorBoundary key={baseRoute}>
+              <Suspense
+                fallback={
+                  <div className="h-full grid place-items-center text-dim">
+                    <Spinner size={18} />
+                  </div>
+                }
+              >
+                <Page meta={meta} />
+              </Suspense>
+            </ErrorBoundary>
+          </Layout>
+        </TerminalProvider>
+      </ToastProvider>
+    </ErrorBoundary>
   )
 }

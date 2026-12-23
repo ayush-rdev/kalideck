@@ -1,17 +1,14 @@
-// Interactive terminal: xterm.js <-> /ws/term (PTY inside kali-lab).
-// - reconnects with scrollback replay via the backend session id
-// - latched Ctrl key + arrow/slash keys for touch keyboards
-// - font-size controls persisted to localStorage
+// Interactive native-feeling terminal: xterm.js <-> /ws/term (Docker PTY or local forkpty/ConPTY).
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
-import { api, wsUrl, cx } from '../lib/api.js'
+import { wsUrl, cx } from '../lib/api.js'
 import { useStored } from '../lib/hooks.js'
 import Icon from './Icon.jsx'
 import { TERM_THEME } from './LogConsole.jsx'
 import { useTerminals } from './TerminalProvider.jsx'
-import { useToast } from './ui.jsx'
+import { StatusDot, useToast } from './ui.jsx'
 
 const CTRL_CHARS = {
   ' ': '\x00',
@@ -24,6 +21,8 @@ const CTRL_CHARS = {
   _: '\x1f',
 }
 
+const enc = new TextEncoder()
+
 export default function TerminalView({ tab, active }) {
   const hostRef = useRef(null)
   const termRef = useRef(null)
@@ -31,30 +30,43 @@ export default function TerminalView({ tab, active }) {
   const wsRef = useRef(null)
   const termIdRef = useRef(tab.termId)
   const ctrlRef = useRef(false)
+  const retryRef = useRef(0)
+  const timerRef = useRef(null)
+  const unmountedRef = useRef(false)
   const [ctrlArmed, setCtrlArmed] = useState(false)
   const [status, setStatus] = useState('connecting') // connecting | ready | reconnect | exited
+  const [backend, setBackend] = useState('')
+  const [pasteOpen, setPasteOpen] = useState(false)
+  const [pasteText, setPasteText] = useState('')
   const [fontSize, setFontSize] = useStored('deck.fontsize', 13)
   const { patchTab } = useTerminals()
   const toast = useToast()
   const inputSentRef = useRef(!!tab.inputSent)
 
-  const send = useCallback((obj) => {
+  const sendInput = useCallback((text) => {
+    const ws = wsRef.current
+    if (!ws || ws.readyState !== 1) return
+    // Binary frames avoid JSON overhead for crisp native typing latency.
+    ws.send(enc.encode(text))
+  }, [])
+
+  const sendCtrl = useCallback((obj) => {
     const ws = wsRef.current
     if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj))
   }, [])
 
-  // ---- create the xterm instance once per tab --------------------------
   useEffect(() => {
+    unmountedRef.current = false
     const term = new Terminal({
-      fontFamily:
-        'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace',
+      fontFamily: '"iA Writer Mono S", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
       fontSize,
-      lineHeight: 1.15,
+      lineHeight: 1.2,
       cursorBlink: true,
-      scrollback: 8000,
+      cursorStyle: 'block',
+      scrollback: 10000,
       macOptionIsMeta: true,
       theme: TERM_THEME,
-      allowTransparency: true,
+      allowTransparency: false,
     })
     const fit = new FitAddon()
     term.loadAddon(fit)
@@ -71,16 +83,19 @@ export default function TerminalView({ tab, active }) {
         const up = d.toUpperCase()
         data = CTRL_CHARS[d] ?? (/[a-zA-Z@]/.test(d) ? String.fromCharCode(up.charCodeAt(0) - 64) : d)
       }
-      send({ t: 'in', d: data })
+      sendInput(data)
     })
 
     const raf = requestAnimationFrame(() => {
       try {
         fit.fit()
+        term.focus()
       } catch {}
     })
     return () => {
+      unmountedRef.current = true
       cancelAnimationFrame(raf)
+      clearTimeout(timerRef.current)
       try {
         wsRef.current?.close()
       } catch {}
@@ -89,8 +104,8 @@ export default function TerminalView({ tab, active }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // ---- (re)connect the websocket ---------------------------------------
   const connect = useCallback(() => {
+    if (unmountedRef.current) return
     const term = termRef.current
     if (!term) return
     try {
@@ -101,7 +116,6 @@ export default function TerminalView({ tab, active }) {
     const params = termIdRef.current
       ? { term: termIdRef.current, cols, rows }
       : { preset: tab.preset, cmd: tab.cmd, cols, rows }
-    if (termIdRef.current) params.term = termIdRef.current
 
     setStatus((s) => (s === 'ready' ? 'reconnect' : 'connecting'))
     const ws = new WebSocket(wsUrl('/ws/term', params))
@@ -109,17 +123,17 @@ export default function TerminalView({ tab, active }) {
     wsRef.current = ws
 
     ws.onopen = () => {
+      retryRef.current = 0
       setStatus('ready')
-      send({ t: 'resize', cols, rows })
+      sendCtrl({ t: 'resize', cols, rows })
+      term.focus()
       if (tab.input && !inputSentRef.current) {
         inputSentRef.current = true
         patchTab(tab.id, { inputSent: true })
-        setTimeout(() => {
-          if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'in', d: tab.input }))
-          term.focus()
-        }, 500)
+        setTimeout(() => sendInput(tab.input), 350)
       }
     }
+
     ws.onmessage = (ev) => {
       if (typeof ev.data === 'string') {
         let msg
@@ -130,27 +144,39 @@ export default function TerminalView({ tab, active }) {
         }
         if (msg.t === 'ready') {
           termIdRef.current = msg.term
+          if (msg.backend) setBackend(msg.backend)
           patchTab(tab.id, { termId: msg.term })
         } else if (msg.t === 'exit') {
           setStatus('exited')
-          term.write('\r\n\x1b[2m[process exited]\x1b[0m\r\n')
+          term.write('\r\n\x1b[2m[session exited]\x1b[0m\r\n')
         } else if (msg.t === 'error') {
           setStatus('exited')
-          term.write(`\r\n\x1b[31m[deck] ${msg.error}\x1b[0m\r\n`)
+          term.write(`\r\n\x1b[31m[kalideck] ${msg.error}\x1b[0m\r\n`)
         }
         return
       }
       term.write(new Uint8Array(ev.data))
     }
+
     ws.onclose = () => {
-      setStatus((s) => (s === 'exited' ? 'exited' : 'reconnect'))
+      if (unmountedRef.current) return
+      setStatus((s) => {
+        if (s === 'exited') return 'exited'
+        if (retryRef.current < 4 && termIdRef.current) {
+          const delay = Math.min(800 * 2 ** retryRef.current, 6000)
+          retryRef.current += 1
+          timerRef.current = setTimeout(() => connect(), delay)
+        }
+        return 'reconnect'
+      })
     }
     ws.onerror = () => {}
-  }, [tab, send, patchTab])
+  }, [tab, sendCtrl, sendInput, patchTab])
 
   useEffect(() => {
     connect()
     return () => {
+      clearTimeout(timerRef.current)
       try {
         wsRef.current?.close()
       } catch {}
@@ -158,147 +184,171 @@ export default function TerminalView({ tab, active }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // ---- fit on resize (only while visible) -------------------------------
   useEffect(() => {
     if (!active || !hostRef.current) return undefined
     let t
-    const ro = new ResizeObserver(() => {
+    const refit = () => {
       clearTimeout(t)
       t = setTimeout(() => {
         if (!termRef.current || !fitRef.current) return
-        const before = { cols: termRef.current.cols, rows: termRef.current.rows }
+        const beforeC = termRef.current.cols
+        const beforeR = termRef.current.rows
         try {
           fitRef.current.fit()
         } catch {}
-        if (before.cols !== termRef.current.cols || before.rows !== termRef.current.rows)
-          send({
-            t: 'resize',
-            cols: termRef.current.cols,
-            rows: termRef.current.rows,
-          })
-      }, 90)
-    })
-    ro.observe(hostRef.current)
-    const onWin = () => {
-      clearTimeout(t)
-      t = setTimeout(() => {
-        try {
-          fitRef.current?.fit()
-          send({ t: 'resize', cols: termRef.current.cols, rows: termRef.current.rows })
-        } catch {}
-      }, 120)
+        if (beforeC !== termRef.current.cols || beforeR !== termRef.current.rows) {
+          sendCtrl({ t: 'resize', cols: termRef.current.cols, rows: termRef.current.rows })
+        }
+      }, 60)
     }
-    window.addEventListener('orientationchange', onWin)
-    window.addEventListener('resize', onWin)
+    const ro = new ResizeObserver(refit)
+    ro.observe(hostRef.current)
+    window.addEventListener('orientationchange', refit)
+    window.addEventListener('resize', refit)
+    window.visualViewport?.addEventListener('resize', refit)
     return () => {
       clearTimeout(t)
       ro.disconnect()
-      window.removeEventListener('orientationchange', onWin)
-      window.removeEventListener('resize', onWin)
+      window.removeEventListener('orientationchange', refit)
+      window.removeEventListener('resize', refit)
+      window.visualViewport?.removeEventListener('resize', refit)
     }
-  }, [active, send])
+  }, [active, sendCtrl])
 
   useEffect(() => {
     if (termRef.current) termRef.current.options.fontSize = fontSize
     try {
       fitRef.current?.fit()
+      if (termRef.current) {
+        sendCtrl({ t: 'resize', cols: termRef.current.cols, rows: termRef.current.rows })
+      }
     } catch {}
-  }, [fontSize])
+  }, [fontSize, sendCtrl])
+
+  const restartSession = () => {
+    clearTimeout(timerRef.current)
+    try {
+      wsRef.current?.close()
+    } catch {}
+    termIdRef.current = null
+    retryRef.current = 0
+    patchTab(tab.id, { termId: null, inputSent: true })
+    termRef.current?.clear()
+    connect()
+  }
 
   const sendKeys = (s) => {
-    send({ t: 'in', d: s })
+    sendInput(s)
     termRef.current?.focus()
   }
 
-  const reconnect = () => {
-    setStatus('connecting')
-    connect()
+  const handlePaste = async () => {
+    try {
+      const text = await navigator.clipboard.readText()
+      if (text) sendInput(text)
+      termRef.current?.focus()
+    } catch {
+      setPasteText('')
+      setPasteOpen(true)
+    }
   }
 
   if (!active) return null
 
-  const toolbarBtn =
-    'btn !min-h-[38px] !min-w-[38px] !px-2 font-mono text-[12px] select-none'
+  const keyBtn = 'btn !h-9 !min-w-[38px] !px-2.5 font-mono text-[12px] shrink-0'
 
   return (
-    <div className="flex flex-col h-full min-h-0 bg-ink">
-      {/* status strip */}
-      <div className="flex items-center gap-2 px-3 h-8 border-b border-line bg-panel shrink-0">
-        <span
-          className={cx(
-            'h-2 w-2 rounded-full',
-            status === 'ready'
-              ? 'bg-accent shadow-[0_0_6px_var(--color-accent)]'
-              : status === 'exited'
-                ? 'bg-danger'
-                : 'bg-warn animate-pulse'
-          )}
+    <div className="flex flex-col h-full min-h-0 bg-[var(--bg-term)]">
+      {/* Slim drafting status strip */}
+      <div className="flex items-center gap-2 px-3 h-9 border-b border-line2 bg-panel shrink-0">
+        <StatusDot
+          on={status !== 'exited'}
+          tone={status === 'ready' ? 'ok' : status === 'exited' ? 'danger' : 'warn'}
         />
-        <span className="font-mono text-[11px] text-dim truncate flex-1">
+        <span className="font-mono text-[12px] text-sec truncate flex-1">
           {tab.title}
-          <span className="text-line2"> · {status}</span>
+          <span className="text-dim">
+            {backend ? ` · ${backend}` : ''} · {status}
+          </span>
         </span>
         <button
-          className="btn !py-0.5 !px-2"
-          onClick={() => {
-            setFontSize((f) => Math.max(9, f - 1))
-          }}
-          title="Smaller text"
+          className="btn btn-ghost !h-7 !px-2 font-mono text-[11px]"
+          onClick={() => setFontSize((f) => Math.max(10, f - 1))}
+          title="Smaller font"
         >
           A-
         </button>
         <button
-          className="btn !py-0.5 !px-2"
-          onClick={() => {
-            setFontSize((f) => Math.min(24, f + 1))
-          }}
-          title="Larger text"
+          className="btn btn-ghost !h-7 !px-2 font-mono text-[11px]"
+          onClick={() => setFontSize((f) => Math.min(22, f + 1))}
+          title="Larger font"
         >
           A+
         </button>
         <button
-          className="btn !py-0.5 !px-2"
+          className="btn btn-ghost !h-7 !w-7 !p-0"
           title="Restart session"
-          onClick={() => {
-            // spawn a brand-new PTY in place of the current one
-            try {
-              wsRef.current?.close()
-            } catch {}
-            termIdRef.current = null
-            patchTab(tab.id, { termId: null, inputSent: true })
-            termRef.current?.clear()
-            reconnect()
-          }}
+          onClick={restartSession}
         >
-          <Icon name="refresh" size={12} />
+          <Icon name="refresh" size={14} />
         </button>
       </div>
 
-      {/* terminal */}
+      {/* Main terminal surface */}
       <div className="relative flex-1 min-h-0">
         <div ref={hostRef} className="xterm-host absolute inset-0" />
         {(status === 'connecting' || status === 'reconnect') && (
-          <div className="absolute inset-0 grid place-items-center bg-ink/70 backdrop-blur-[1px]">
-            <button className="btn btn-primary" onClick={reconnect}>
+          <div className="absolute inset-0 grid place-items-center bg-ink/80">
+            <button className="btn btn-primary" onClick={() => connect()}>
               <Icon name="refresh" size={14} />
-              {status === 'connecting' ? 'Connecting…' : 'Reconnect'}
+              {status === 'connecting' ? 'Connecting' : 'Reconnect'}
             </button>
           </div>
         )}
         {status === 'exited' && (
-          <div className="absolute inset-x-0 bottom-0 p-3 flex justify-center">
-            <button className="btn btn-primary" onClick={() => location.reload()}>
-              <Icon name="refresh" size={14} /> New session
+          <div className="absolute inset-x-0 bottom-4 flex justify-center">
+            <button className="btn btn-primary" onClick={restartSession}>
+              <Icon name="refresh" size={14} />
+              Restart session
             </button>
+          </div>
+        )}
+        {pasteOpen && (
+          <div className="absolute inset-0 z-20 grid place-items-center bg-black/70 p-4">
+            <div className="w-full max-w-md card p-4 space-y-3">
+              <div className="label">Paste text into terminal</div>
+              <textarea
+                rows={4}
+                className="input font-mono text-[12px]"
+                value={pasteText}
+                onChange={(e) => setPasteText(e.target.value)}
+                autoFocus
+              />
+              <div className="flex justify-end gap-2">
+                <button className="btn" onClick={() => setPasteOpen(false)}>
+                  Cancel
+                </button>
+                <button
+                  className="btn btn-primary"
+                  onClick={() => {
+                    if (pasteText) sendInput(pasteText)
+                    setPasteOpen(false)
+                    termRef.current?.focus()
+                  }}
+                >
+                  Paste
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>
 
-      {/* mobile-friendly key bar */}
-      <div className="shrink-0 border-t border-line bg-panel2 overflow-x-auto">
-        <div className="flex items-center gap-1.5 px-2 py-1.5 min-w-max">
+      {/* Touch-friendly keycap bar */}
+      <div className="shrink-0 border-t border-line bg-rail overflow-x-auto no-scrollbar">
+        <div className="flex items-center gap-1.5 px-2.5 py-1.5 min-w-max">
           <button
-            className={cx(toolbarBtn, ctrlArmed && 'btn-primary !border-accent')}
+            className={cx(keyBtn, ctrlArmed && 'btn-primary')}
             onClick={() => {
               ctrlRef.current = !ctrlRef.current
               setCtrlArmed((v) => !v)
@@ -306,70 +356,35 @@ export default function TerminalView({ tab, active }) {
           >
             Ctrl
           </button>
-          <button className={toolbarBtn} onClick={() => sendKeys('\x1b')}>
-            Esc
-          </button>
-          <button className={toolbarBtn} onClick={() => sendKeys('\t')}>
-            Tab
-          </button>
-          <span className="w-px h-5 bg-line2 mx-0.5" />
-          <button className={toolbarBtn} onClick={() => sendKeys('\x1b[A')}>
-            ↑
-          </button>
-          <button className={toolbarBtn} onClick={() => sendKeys('\x1b[B')}>
-            ↓
-          </button>
-          <button className={toolbarBtn} onClick={() => sendKeys('\x1b[D')}>
-            ←
-          </button>
-          <button className={toolbarBtn} onClick={() => sendKeys('\x1b[C')}>
-            →
-          </button>
-          <span className="w-px h-5 bg-line2 mx-0.5" />
-          <button className={toolbarBtn} onClick={() => sendKeys('\x03')}>
-            ^C
-          </button>
-          <button className={toolbarBtn} onClick={() => sendKeys('\x04')}>
-            ^D
-          </button>
-          <button className={toolbarBtn} onClick={() => sendKeys('/')}>
-            /
-          </button>
-          <button className={toolbarBtn} onClick={() => sendKeys('|')}>
-            |
-          </button>
-          <button className={toolbarBtn} onClick={() => sendKeys('-')}>
-            -
-          </button>
-          <button className={toolbarBtn} onClick={() => sendKeys('~')}>
-            ~
-          </button>
-          <span className="w-px h-5 bg-line2 mx-0.5" />
+          <button className={keyBtn} onClick={() => sendKeys('\x1b')}>Esc</button>
+          <button className={keyBtn} onClick={() => sendKeys('\t')}>Tab</button>
+          <span className="w-px h-5 bg-line mx-0.5" />
+          <button className={keyBtn} onClick={() => sendKeys('\x1b[A')}>↑</button>
+          <button className={keyBtn} onClick={() => sendKeys('\x1b[B')}>↓</button>
+          <button className={keyBtn} onClick={() => sendKeys('\x1b[D')}>←</button>
+          <button className={keyBtn} onClick={() => sendKeys('\x1b[C')}>→</button>
+          <span className="w-px h-5 bg-line mx-0.5" />
+          <button className={keyBtn} onClick={() => sendKeys('\x03')}>^C</button>
+          <button className={keyBtn} onClick={() => sendKeys('\x04')}>^D</button>
+          <button className={keyBtn} onClick={() => sendKeys('\x0c')}>^L</button>
+          <button className={keyBtn} onClick={() => sendKeys('/')}>/</button>
+          <button className={keyBtn} onClick={() => sendKeys('|')}>|</button>
+          <button className={keyBtn} onClick={() => sendKeys('-')}>-</button>
+          <button className={keyBtn} onClick={() => sendKeys('~')}>~</button>
+          <span className="w-px h-5 bg-line mx-0.5" />
           <button
-            className={toolbarBtn}
+            className={keyBtn}
             onClick={() => {
               termRef.current?.focus()
-              toast('keyboard focused - type in the terminal', 'info')
+              toast('Keyboard focused', 'info')
             }}
-            title="Open keyboard"
+            aria-label="Focus keyboard"
+            title="Focus keyboard"
           >
-            ⌨
+            <Icon name="keyboard" size={14} />
           </button>
-          <button
-            className={toolbarBtn}
-            title="Paste"
-            onClick={async () => {
-              let text = ''
-              try {
-                text = await navigator.clipboard.readText()
-              } catch {
-                text = window.prompt('Paste text:') || ''
-              }
-              if (text) send({ t: 'in', d: text })
-              termRef.current?.focus()
-            }}
-          >
-            <Icon name="copy" size={13} />
+          <button className={keyBtn} onClick={handlePaste} aria-label="Paste" title="Paste">
+            <Icon name="clipboard" size={14} />
           </button>
         </div>
       </div>

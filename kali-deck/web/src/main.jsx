@@ -1,8 +1,20 @@
+import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import App from './App.jsx'
-import './styles.css'
 import '@xterm/xterm/css/xterm.css'
+import './styles.css'
+import App from './App.jsx'
 
-// No StrictMode: terminal sessions open real PTYs - double-mounting in dev
-// would spawn duplicate sessions for no benefit.
-createRoot(document.getElementById('root')).render(<App />)
+// Apply saved theme synchronously before mount (keeps CSP script-src 'self' strict).
+try {
+  const saved = localStorage.getItem('deck.theme')
+  const theme = saved === 'paper' ? 'paper' : 'carbon'
+  document.documentElement.dataset.theme = theme
+} catch {
+  document.documentElement.dataset.theme = 'carbon'
+}
+
+createRoot(document.getElementById('root')).render(
+  <StrictMode>
+    <App />
+  </StrictMode>
+)

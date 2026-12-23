@@ -1,3 +1,6 @@
+import { GUIDES_EXTRA_1 } from './guides_extra_1.js'
+import { GUIDES_EXTRA_2 } from './guides_extra_2.js'
+
 // In-depth tool library + runnable recipes for the kali-lab catalog.
 //
 // Each entry explains what the tool is actually for, the flags that matter in
@@ -47,6 +50,13 @@ const nmap = {
     ['-oA out', 'save results in all three formats'],
   ],
   recipes: [
+    {
+      name: 'Quick TCP top-100',
+      desc: 'Sub-second check of the 100 most common ports without version-probe stalls.',
+      cmd: 'nmap -Pn --top-ports 100 {{target}}',
+      fields: [TARGET],
+      risk: 'active',
+    },
     {
       name: 'Top-1000 with versions',
       desc: 'Fast first pass: the 1000 most common ports plus service/version detection.',
@@ -1923,6 +1933,8 @@ export const LIBRARY = {
   yara, volatility3: volatility, sleuthkit, clamav: clamscan, lynis, osquery,
   seclists, wordlists, payloadsallthethings,
   'aircrack-ng': aircrackng, bettercap, hcxdumptool, macchanger,
+  ...GUIDES_EXTRA_1,
+  ...GUIDES_EXTRA_2,
 }
 
 // --------------------------------------------------------------- fallback ---
@@ -1982,13 +1994,25 @@ export function hasGuide(toolId) {
   return !!LIBRARY[toolId]
 }
 
-// Substitute {{field}} placeholders. Values are shell-quoted so a stray space
-// or quote in a field cannot silently change the command shape.
+// Safe POSIX single-quote helper for substituted field values.
+function shellQuoteArg(val) {
+  const s = String(val)
+  if (/^[A-Za-z0-9._/:,@=+%~-]+$/.test(s)) return s
+  return `'${s.replace(/'/g, "'\\''")}'`
+}
+
+// Substitute {{field}} placeholders. Fields except `command` are escaped so
+// stray spaces, quotes, or metacharacters cannot alter command structure.
 export function renderCommand(template, values) {
-  return template.replace(/\{\{(\w+)\}\}/g, (_, k) => {
+  return template.replace(/("?)\{\{(\w+)\}\}("?)/g, (_, q1, k, q2) => {
     const v = values[k]
-    if (v === undefined || v === '') return `«${k}»`
-    return v
+    if (v === undefined || v === '') return `${q1}«${k}»${q2}`
+    const s = String(v)
+    if (k === 'command') return `${q1}${s}${q2}`
+    if (q1 === '"' && q2 === '"') {
+      return `"${s.replace(/([\\"$`])/g, '\\$1')}"`
+    }
+    return `${q1}${shellQuoteArg(s)}${q2}`
   })
 }
 

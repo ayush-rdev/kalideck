@@ -1,16 +1,21 @@
-# The deck console lives in its own directory with its own package.json.
+# build outputs
+build/
 kali-deck/node_modules/
 kali-deck/dist/
 
-# Runtime state and secrets - never commit.
+# runtime state & secrets (never commit)
 kali-deck/.env
-kali-lab/.env
 kali-deck/.deck-state.json
-*.log
-
-# Python cruft from the lab tooling.
-__pycache__/
-*.pyc
-
-# OS / editor noise.
+kali-lab/.env
+*.tmp.*
 .DS_Store
+
+# local LLM weights
+llms/models/*.gguf
+llms/models/*.bin
+llms/models/*.safetensors
+
+# playwright / editor
+*.log
+.vscode/
+.idea/

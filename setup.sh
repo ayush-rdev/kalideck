@@ -1,28 +1,32 @@
 #!/usr/bin/env bash
-# setup.sh - one-shot bootstrap for Kali Deck + Kali Lab on a fresh machine.
+# setup.sh - one-command intelligent bootstrap for Kali Deck (C++20 single binary).
 #
-#   bash setup.sh              # full setup (system deps + image + container + deck)
-#   bash setup.sh --deck-only  # just the web console (skips docker image build)
+#   bash setup.sh              # auto-detect OS/tools, build UI + C++20 binary, install CLI
+#   bash setup.sh --docker     # also build & start the kali-lab Docker stack
+#   bash setup.sh --system     # install systemd system service + Tailscale Serve (requires sudo)
+#   bash setup.sh --native     # native local PTY mode (skip Docker completely)
+#   bash setup.sh --deck-only  # alias for --native
 #
-# What it does:
-#   1. installs system requirements (docker, node >= 20, python3, curl, tailscale[opt])
-#   2. builds the kali-toolbox image and starts the kali-lab + kali-ttyd stack
-#   3. installs the deck's node deps, builds the UI, and starts the service
-#      (systemd user service by default, system service + Tailscale with --system)
-#
-# Safe to re-run at any time; every step is idempotent.
+# Works on: Debian/Ubuntu/Kali, Arch/Omarchy, Fedora, Termux (Android), macOS.
+# Every step is idempotent and safe to re-run.
 set -euo pipefail
 
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DECK_DIR="$here/kali-deck"
-LAB_DIR="$here/kali-lab"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DECK_DIR="$HERE/kali-deck"
+LAB_DIR="$HERE/kali-lab"
+BUILD_DIR="$HERE/build"
 
-DECK_ONLY=0
+MODE="auto"
+WITH_DOCKER=0
 SYSTEM_MODE=0
+NO_START=0
+
 for arg in "$@"; do
   case "$arg" in
-    --deck-only) DECK_ONLY=1 ;;
-    --system)    SYSTEM_MODE=1 ;;
+    --docker)      WITH_DOCKER=1; MODE="docker" ;;
+    --native|--deck-only) WITH_DOCKER=0; MODE="native" ;;
+    --system)      SYSTEM_MODE=1; WITH_DOCKER=1 ;;
+    --no-start)    NO_START=1 ;;
     -h|--help)
       sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
       exit 0 ;;
@@ -30,106 +34,204 @@ for arg in "$@"; do
   esac
 done
 
-say()  { printf '\n\033[1;36m==>\033[0m %s\n' "$*"; }
+say()  { printf '\n\033[1m==>\033[0m %s\n' "$*"; }
 info() { printf '    %s\n' "$*"; }
-die()  { printf '\n\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
-
-# ---------------------------------------------------------------- 1. system deps
-# Best effort per distro: apt (Debian/Kali/Ubuntu) only. On other distros we
-# verify the tools exist and point you at the package manager otherwise.
-SUDO=""
-[[ $EUID -eq 0 ]] || SUDO="sudo"
-
-apt_install() {
-  if command -v apt-get >/dev/null 2>&1; then
-    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get update -y
-    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"
-  fi
-}
-
+warn() { printf '    [warn] %s\n' "$*" >&2; }
+die()  { printf '\n[error] %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
-say "checking system requirements"
-
-# --- docker (required unless --deck-only) ---
-if [[ $DECK_ONLY -eq 0 ]]; then
-  if ! have docker; then
-    say "installing docker"
-    if have apt-get; then
-      apt_install ca-certificates curl gnupg
-      $SUDO install -m 0755 -d /etc/apt/keyrings
-      curl -fsSL https://download.docker.com/linux/$(. /etc/os-release && echo "$ID")/gpg \
-        | $SUDO gpg --dearmor -o /etc/apt/keyrings/docker.gpg
-      echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/$(. /etc/os-release && echo "$ID") $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
-        | $SUDO tee /etc/apt/sources.list.d/docker.list >/dev/null
-      apt_install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-    else
-      die "docker is required: install it from https://docs.docker.com/engine/install/ then re-run"
-    fi
-  fi
-  if ! docker info >/dev/null 2>&1; then
-    say "adding your user to the docker group"
-    $SUDO usermod -aG docker "$USER" || true
-    info "group added - log out/in once so it sticks without sudo"
-    if $SUDO docker info >/dev/null 2>&1; then
-      d() { $SUDO docker "$@"; }
-    else
-      die "docker is installed but not usable yet - log out and back in, then re-run setup.sh"
-    fi
-  else
-    d() { docker "$@"; }
-  fi
-  d compose version >/dev/null 2>&1 || die "docker compose plugin missing (install docker-compose-plugin) and re-run"
+# ------------------------------------------------------------- 1. detect OS ---
+IS_TERMUX=0
+if [[ "${PREFIX:-}" == *"com.termux"* ]] || [[ -x /data/data/com.termux/files/usr/bin/pkg ]]; then
+  IS_TERMUX=1
 fi
 
-# --- node >= 20 (required) ---
-node_ok() {
-  have node || return 1
-  local major; major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
-  [[ "$major" -ge 20 ]]
+OS="linux"
+[[ "$(uname -s)" == "Darwin" ]] && OS="macos"
+[[ $IS_TERMUX -eq 1 ]] && OS="termux"
+
+SUDO=""
+if [[ $IS_TERMUX -eq 0 ]] && [[ $EUID -ne 0 ]] && have sudo; then
+  SUDO="sudo"
+fi
+
+say "detected environment: ${OS}/$(uname -m)"
+
+pkg_install() {
+  if [[ $IS_TERMUX -eq 1 ]]; then
+    pkg update -y >/dev/null 2>&1 || true
+    pkg install -y "$@"
+  elif have apt-get; then
+    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get update -y
+    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"
+  elif have pacman; then
+    $SUDO pacman -S --noconfirm --needed "$@"
+  elif have dnf; then
+    $SUDO dnf install -y "$@"
+  elif have brew; then
+    brew install "$@"
+  else
+    warn "no supported package manager found; please install: $*"
+    return 1
+  fi
 }
-if ! node_ok; then
-  say "installing node.js (v20 LTS from nodesource)"
-  if have apt-get; then
-    apt_install ca-certificates curl gnupg
-    curl -fsSL https://deb.nodesource.com/setup_20.x | ${SUDO:+$SUDO -E}bash -
-    apt_install nodejs
-    node_ok || die "node >= 20 still missing; install it manually from https://nodejs.org"
+
+# -------------------------------------------------------- 2. build deps check -
+say "checking build dependencies"
+missing_build=()
+have cmake || missing_build+=(cmake)
+if ! have g++ && ! have clang++; then
+  if [[ $IS_TERMUX -eq 1 ]]; then
+    missing_build+=(clang)
+  elif have pacman; then
+    missing_build+=(gcc)
   else
-    die "node >= 20 is required: install from https://nodejs.org then re-run"
+    missing_build+=(g++)
   fi
 fi
-info "node $(node -v), npm $(npm -v)"
+have make || missing_build+=(make)
+have python3 || missing_build+=(python3)
 
-have curl || apt_install curl
-have git   || apt_install git
-
-# ------------------------------------------------------- 2. lab image + stack
-if [[ $DECK_ONLY -eq 0 ]]; then
-  say "building the kali-toolbox image (this can take a while)"
-  if $DOCKER image inspect kali-saved >/dev/null 2>&1; then
-    info "kali-saved found locally - using it as the base (full pre-baked toolset)"
-  else
-    info "kali-saved not found - building on kalilinux/kali-rolling (tools install at build time)"
-  fi
-  base="kalilinux/kali-rolling"
-  d image inspect kali-saved >/dev/null 2>&1 && base="kali-saved"
-  d build --build-arg "KALI_BASE=$base" -t kali-toolbox:latest "$LAB_DIR"
-
-  say "starting the kali-lab stack (kali-lab + kali-ttyd + tor-browser)"
-  ( cd "$LAB_DIR" && d compose up -d )
-  d start kali-lab >/dev/null 2>&1 || true
-  info "verify:  docker exec -it -u hacker kali-lab /bin/zsh   (then run: kali-tui)"
-  info "tor browser desktop: http://127.0.0.1:5800 (noVNC)"
+if [[ ${#missing_build[@]} -gt 0 ]]; then
+  say "installing missing build tools: ${missing_build[*]}"
+  pkg_install "${missing_build[@]}" || die "install ${missing_build[*]} and re-run setup.sh"
 fi
 
-# ------------------------------------------------------------- 3. the deck
-say "installing deck dependencies + building the UI"
-( cd "$DECK_DIR" && npm install --no-audit --no-fund && npm run build )
+# -------------------------------------------------------- 3. optional Node UI -
+DIST_OK=0
+if [[ -f "$DECK_DIR/dist/index.html" ]]; then
+  DIST_OK=1
+fi
 
-say "starting the web console"
-if [[ $SYSTEM_MODE -eq 1 ]] && [[ $EUID -eq 0 ]]; then
-  exec "$DECK_DIR/deploy.sh"
+if have node && have npm; then
+  say "building web UI assets (embedded into C++20 binary)"
+  (
+    cd "$DECK_DIR"
+    if [[ ! -d node_modules ]]; then
+      npm install --no-audit --no-fund
+    fi
+    npm run build
+  )
+  DIST_OK=1
+elif [[ $DIST_OK -eq 0 ]]; then
+  say "installing node.js to build embedded UI assets (not required at runtime)"
+  if [[ $IS_TERMUX -eq 1 ]]; then
+    pkg_install nodejs-lts || true
+  elif have pacman; then
+    pkg_install nodejs npm || true
+  elif have apt-get; then
+    pkg_install nodejs npm || true
+  elif have dnf; then
+    pkg_install nodejs npm || true
+  elif have brew; then
+    brew install node || true
+  fi
+  if have node && have npm; then
+    (cd "$DECK_DIR" && npm install --no-audit --no-fund && npm run build)
+    DIST_OK=1
+  else
+    warn "node/npm unavailable — binary will compile without embedded UI (build dist/ later)"
+  fi
 else
-  exec "$DECK_DIR/deploy-user.sh"
+  info "using existing built UI in kali-deck/dist/ (node not needed)"
+fi
+
+# -------------------------------------------------------- 4. compile C++20 ----
+say "compiling kalideck (C++20 single binary)"
+cmake -B "$BUILD_DIR" -S "$HERE" -DCMAKE_BUILD_TYPE=Release -DKALIDECK_EMBED_ASSETS=ON
+cmake --build "$BUILD_DIR" --parallel "$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)"
+
+BIN="$BUILD_DIR/kalideck"
+[[ -x "$BIN" ]] || die "build succeeded but $BIN is missing"
+
+# Install single-command CLI into user PATH (or system PATH when root).
+if [[ $IS_TERMUX -eq 1 ]]; then
+  INSTALL_DIR="${PREFIX}/bin"
+elif [[ $EUID -eq 0 ]]; then
+  INSTALL_DIR="/usr/local/bin"
+else
+  INSTALL_DIR="$HOME/.local/bin"
+fi
+mkdir -p "$INSTALL_DIR"
+install -m 0755 "$BIN" "$INSTALL_DIR/kalideck"
+info "installed binary -> $INSTALL_DIR/kalideck"
+
+# ---------------------------------------------------- 5. built-in self-test ---
+say "running built-in security & protocol self-test"
+"$INSTALL_DIR/kalideck" self-test
+
+# -------------------------------------------------------- 6. optional Docker --
+docker_cmd() {
+  if docker info >/dev/null 2>&1; then
+    docker "$@"
+  elif [[ -n "$SUDO" ]] && $SUDO docker info >/dev/null 2>&1; then
+    $SUDO docker "$@"
+  else
+    return 1
+  fi
+}
+
+if [[ $WITH_DOCKER -eq 1 ]] && [[ $IS_TERMUX -eq 0 ]]; then
+  if ! have docker; then
+    say "installing docker engine"
+    if have apt-get; then
+      pkg_install ca-certificates curl gnupg
+      OS_ID="$(. /etc/os-release && echo "$ID")"
+      CODENAME="$(. /etc/os-release && echo "${VERSION_CODENAME:-bookworm}")"
+      $SUDO install -m 0755 -d /etc/apt/keyrings
+      curl -fsSL "https://download.docker.com/linux/${OS_ID}/gpg" | $SUDO gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+      echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/${OS_ID} ${CODENAME} stable" \
+        | $SUDO tee /etc/apt/sources.list.d/docker.list >/dev/null
+      pkg_install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    else
+      warn "install docker manually for container mode; continuing in native mode"
+      WITH_DOCKER=0
+    fi
+  fi
+  if [[ $WITH_DOCKER -eq 1 ]] && docker_cmd info >/dev/null 2>&1; then
+    say "building kali-toolbox image"
+    BASE="kalilinux/kali-rolling"
+    if docker_cmd image inspect kali-saved >/dev/null 2>&1; then
+      BASE="kali-saved"
+      info "using local kali-saved as base image"
+    else
+      info "using official kalilinux/kali-rolling base image"
+    fi
+    docker_cmd build --build-arg "KALI_BASE=$BASE" -t kali-toolbox:latest "$LAB_DIR"
+    say "starting kali-lab compose stack"
+    (cd "$LAB_DIR" && docker_cmd compose up -d)
+  else
+    warn "docker daemon not usable yet — continuing with native PTY mode"
+  fi
+fi
+
+# ---------------------------------------------------- 7. doctor + start info --
+say "running kalideck doctor"
+"$INSTALL_DIR/kalideck" doctor || true
+
+if [[ $SYSTEM_MODE -eq 1 ]] && [[ $EUID -eq 0 ]] && [[ -x "$DECK_DIR/deploy.sh" ]]; then
+  exec "$DECK_DIR/deploy.sh"
+fi
+
+if [[ $NO_START -eq 1 ]]; then
+  say "setup complete (not started due to --no-start)"
+  info "run:  kalideck serve"
+  exit 0
+fi
+
+# If systemd user session is available and we aren't on Termux/macOS, install user service.
+if [[ $IS_TERMUX -eq 0 ]] && [[ "$OS" == "linux" ]] && have systemctl && systemctl --user status >/dev/null 2>&1; then
+  if [[ -x "$DECK_DIR/deploy-user.sh" ]]; then
+    say "installing systemd user service"
+    exec "$DECK_DIR/deploy-user.sh"
+  fi
+fi
+
+say "setup complete"
+info "start:    kalideck serve --mode ${MODE}"
+info "url:      http://127.0.0.1:8080/"
+info "password: kalideck password show"
+info "doctor:   kalideck doctor"
+if [[ ":$PATH:" != *":$INSTALL_DIR:"* ]]; then
+  info "note:     add $INSTALL_DIR to your PATH (e.g. export PATH=\"$INSTALL_DIR:\$PATH\")"
 fi

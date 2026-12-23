@@ -68,8 +68,14 @@ services:
       - |
         set -e
         if ! command -v ttyd >/dev/null 2>&1; then
-          echo "[ttyd-bootstrap] fetching static ttyd..."
-          curl -fsSL https://github.com/tsl0922/ttyd/releases/latest/download/ttyd.x86_64 -o /usr/local/bin/ttyd
+          ARCH="$(uname -m)"
+          case "$ARCH" in
+            x86_64|amd64) TTYD_ARCH="x86_64" ;;
+            aarch64|arm64) TTYD_ARCH="aarch64" ;;
+            *) echo "[ttyd-bootstrap] unsupported arch: $ARCH" >&2; exit 1 ;;
+          esac
+          echo "[ttyd-bootstrap] fetching static ttyd ($TTYD_ARCH)..."
+          curl -fsSL "https://github.com/tsl0922/ttyd/releases/latest/download/ttyd.${TTYD_ARCH}" -o /usr/local/bin/ttyd
           chmod 755 /usr/local/bin/ttyd
         fi
         tmux new-session -d -x 200 -y 50 -s tui \

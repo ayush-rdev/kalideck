@@ -1,0 +1,24 @@
+# Kali Deck
+
+> Cross-platform C++20 single-binary web console for containerized or native Kali Linux security labs.
+
+## Overview
+
+Kali Deck (`kalideck`) compiles into one native executable with the built React 19 + xterm.js UI gzip-embedded inside the binary (zero Node.js runtime required). It runs on Linux, Termux (Android), macOS, and Windows, automatically selecting Docker container mode (`kali-lab`) when available or native local PTY fallback (`forkpty` / Windows ConPTY) otherwise.
+
+## Key Files
+
+- `CMakeLists.txt`: Cross-platform CMake build (C++20, zero mandatory external libs)
+- `setup.sh`: Idempotent Linux/Termux/macOS one-command installer and builder
+- `setup.ps1`: Windows one-command installer and builder
+- `src/`: Hardened C++20 backend, HTTP/1.1 + RFC 6455 WebSocket server, crypto, Docker API client, PTY multiplexer, tool catalog, Tor/VPN privacy manager, LLM integration, and CLI
+- `kali-deck/web/`: React 19 + xterm.js + Tailwind v4 frontend (built once and embedded)
+- `kali-lab/`: Optional Docker Compose Kali Linux toolbox + 180-tool `catalog.json`
+
+## LLM Resources
+
+- [Agent Guide](AGENTS.md): Architecture map, build commands, and strict security invariants
+- [API Reference](api-reference.md): REST and WebSocket endpoints, auth, CSRF, and payload schemas
+- [Tools Schema](tools-schema.md): Format of `kali-lab/catalog.json` and safe native install rules
+- `models/`: Drop-in folder for local `.gguf` weights used with `llama-server`
+- `prompts/`: Reusable authorized-testing system prompts for the built-in LLM tab

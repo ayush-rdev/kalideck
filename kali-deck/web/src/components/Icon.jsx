@@ -1,5 +1,11 @@
-// Minimal inline SVG icon set (stroke-based, lucide-ish). No icon dependency.
+// Consistent 16px stroke-1.5 inline icon set (no icon dependency, no emojis).
 const P = {
+  brand: (
+    <>
+      <path d="M5 7l5.5 5L5 17" />
+      <path d="M13 17h6" />
+    </>
+  ),
   grid: (
     <>
       <rect x="3" y="3" width="7" height="7" rx="1.5" />
@@ -11,21 +17,27 @@ const P = {
   crosshair: (
     <>
       <circle cx="12" cy="12" r="9" />
-      <circle cx="12" cy="12" r="4.5" />
-      <path d="M12 1v4M12 19v4M1 12h4M19 12h4" />
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
     </>
   ),
   terminal: (
     <>
-      <rect x="2.5" y="4" width="19" height="16" rx="2" />
-      <path d="m7 9 3.5 3L7 15" />
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="m7 9 3 3-3 3" />
       <path d="M13 15h4" />
+    </>
+  ),
+  keyboard: (
+    <>
+      <rect x="2" y="6" width="20" height="12" rx="2" />
+      <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10" />
     </>
   ),
   box: (
     <>
       <path d="m21 16-9 5-9-5V8l9-5 9 5v8Z" />
-      <path d="m3.3 7.3 8.7 5 8.7-5M12 22V12.3" />
+      <path d="m3.3 7.3 8.7 5 8.7-5M12 21V12.3" />
     </>
   ),
   shield: <path d="M12 22s8-4 8-10V5.2L12 2 4 5.2V12c0 6 8 10 8 10Z" />,
@@ -35,6 +47,19 @@ const P = {
       <circle cx="16" cy="6" r="2" />
       <circle cx="10" cy="12" r="2" />
       <circle cx="18" cy="18" r="2" />
+    </>
+  ),
+  cpu: (
+    <>
+      <rect x="6" y="6" width="12" height="12" rx="2" />
+      <rect x="9.5" y="9.5" width="5" height="5" rx="0.5" />
+      <path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3" />
+    </>
+  ),
+  send: (
+    <>
+      <path d="M22 2 11 13" />
+      <path d="m22 2-7 20-4-9-9-4 20-7Z" />
     </>
   ),
   play: <path d="M7 4.5v15l13-7.5-13-7.5Z" />,
@@ -67,7 +92,7 @@ const P = {
   ),
   chevron: <path d="m9 6 6 6-6 6" />,
   chevronDown: <path d="m6 9 6 6 6-6" />,
-  menu: <path d="M4 7h16M4 12h16M4 17h16" />,
+  arrowRight: <path d="M5 12h14m-6-6 6 6-6 6" />,
   external: (
     <>
       <path d="M14 4h6v6" />
@@ -80,6 +105,12 @@ const P = {
     <>
       <rect x="9" y="9" width="12" height="12" rx="2" />
       <path d="M5 15H4a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 4 3h9A1.5 1.5 0 0 1 14.5 4.5V5" />
+    </>
+  ),
+  clipboard: (
+    <>
+      <rect x="8" y="2" width="8" height="4" rx="1" />
+      <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
     </>
   ),
   download: <path d="M12 3.5v11m-4.5-4L12 15l4.5-4.5M4.5 20.5h15" />,
@@ -109,11 +140,17 @@ const P = {
       <path d="m4 18 5-5 4 4 3-3 4 4" />
     </>
   ),
+  file: (
+    <>
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6Z" />
+      <path d="M14 2v6h6M8 13h8M8 17h5" />
+    </>
+  ),
   more: (
     <>
-      <circle cx="5.5" cy="12" r="1.6" />
-      <circle cx="12" cy="12" r="1.6" />
-      <circle cx="18.5" cy="12" r="1.6" />
+      <circle cx="5.5" cy="12" r="1.5" />
+      <circle cx="12" cy="12" r="1.5" />
+      <circle cx="18.5" cy="12" r="1.5" />
     </>
   ),
   logout: (
@@ -141,10 +178,28 @@ const P = {
       <path d="M12 10v4.5M12 17.2v.3" />
     </>
   ),
-  wifi: (
+  command: (
     <>
-      <path d="M2.5 9a14.5 14.5 0 0 1 19 0M5.5 12.5a10 10 0 0 1 13 0M8.5 16a5.5 5.5 0 0 1 7 0" />
-      <circle cx="12" cy="19.3" r="1.2" />
+      <path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3Z" />
+    </>
+  ),
+  star: (
+    <path d="m12 2.5 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9L12 2.5Z" />
+  ),
+  history: (
+    <>
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M12 7v5l3.5 2" />
+    </>
+  ),
+  bookmark: (
+    <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16Z" />
+  ),
+  contrast: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 3v18a9 9 0 0 0 0-18Z" fill="currentColor" stroke="none" />
     </>
   ),
   arrowLeft: <path d="M19 12H5m6-7-7 7 7 7" />,
@@ -160,7 +215,7 @@ export default function Icon({ name, size = 16, className = '', ...rest }) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.7"
+      strokeWidth="1.5"
       strokeLinecap="round"
       strokeLinejoin="round"
       className={className}

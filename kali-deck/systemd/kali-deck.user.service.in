@@ -1,19 +1,18 @@
 [Unit]
-Description=Kali Deck - web console for the kali-lab cyber range
-Documentation=file://__DIR__/README.md
+Description=Kali Deck - C++20 single-binary console for Kali Linux labs
 
 [Service]
 Type=simple
-WorkingDirectory=__DIR__
-Environment=NODE_ENV=production
-# Loopback only: publish via Tailscale or an SSH tunnel, never the LAN.
+WorkingDirectory=__ROOT__
 Environment=DECK_HOST=127.0.0.1
 Environment=DECK_PORT=__PORT__
-ExecStart=__NODE__ __DIR__/server/index.js
+Environment="PATH=%h/.local/bin:%h/go/bin:%h/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ExecStart=__BIN__ serve
 Restart=always
 RestartSec=2
 TimeoutStopSec=10
 KillMode=mixed
+UMask=0077
 
 [Install]
 WantedBy=default.target
